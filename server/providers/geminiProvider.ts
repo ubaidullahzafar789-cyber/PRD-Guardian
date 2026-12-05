@@ -9,7 +9,7 @@ import {
   type ProviderCallResult,
 } from './types.ts';
 
-export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
 
 export interface GeminiClientLike {
   models: {
