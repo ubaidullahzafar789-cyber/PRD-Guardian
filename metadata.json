@@ -1,0 +1,6 @@
+{
+  "name": "PRD Guardian",
+  "description": "Intelligent PRD Ambiguity & Requirements Analysis Agent for inspecting Product Requirement Documents.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
