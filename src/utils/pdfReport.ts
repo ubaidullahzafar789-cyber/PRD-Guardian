@@ -112,9 +112,12 @@ export function generatePrdPdfReport(result: PrdAnalysisResult): void {
   doc.text('Requirements Ambiguity, Completeness & Risk Audit Report', marginX, 23);
 
   const analyzedDate = new Date(result.analysisMeta.analyzedAt).toLocaleString();
+  const engineLabel = result.analysisMeta.providerUsed
+    ? `${result.analysisMeta.providerUsed.toUpperCase()} (${result.analysisMeta.modelUsed})`
+    : result.analysisMeta.modelUsed;
   doc.setFontSize(8.5);
   doc.setTextColor(148, 163, 184);
-  doc.text(`Analyzed: ${analyzedDate}  |  Document: ${result.analysisMeta.fileName}`, marginX, 32);
+  doc.text(`Analyzed: ${analyzedDate}  |  Document: ${result.analysisMeta.fileName}  |  Engine: ${engineLabel}`, marginX, 32);
 
   y = 48;
 

@@ -73,6 +73,10 @@ export interface AnalysisStatistics {
   total: number;
 }
 
+export type AiProviderId = 'gemini' | 'groq';
+
+export type AiProviderMode = 'gemini' | 'groq' | 'auto';
+
 export interface AnalysisMeta {
   fileName: string;
   fileSizeBytes: number;
@@ -83,7 +87,28 @@ export interface AnalysisMeta {
   chunkCount: number;
   analyzedAt: string;
   modelUsed: string;
+  providerUsed?: AiProviderId;
+  providerMode?: AiProviderMode;
+  fallbackTriggered?: boolean;
+  fallbackReason?: string;
   limitations?: string;
+}
+
+export interface HealthStatusPayload {
+  ok: boolean;
+  configured: boolean;
+  providerMode: AiProviderMode;
+  preferredProvider: AiProviderId;
+  providers: {
+    gemini: {
+      configured: boolean;
+      model: string;
+    };
+    groq: {
+      configured: boolean;
+      model: string;
+    };
+  };
 }
 
 export interface PrdAnalysisResult {
@@ -124,6 +149,8 @@ export interface ApiErrorPayload {
     | 'RATE_LIMIT'
     | 'AUTH_ERROR'
     | 'MODEL_ERROR'
+    | 'TIMEOUT'
+    | 'TEMPORARY_UNAVAILABLE'
     | 'INVALID_AI_RESPONSE'
     | 'INTERNAL_ERROR';
   details?: string;

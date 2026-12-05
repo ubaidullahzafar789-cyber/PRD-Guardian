@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { getHealthStatus } from '../server/analyzer.ts';
 
 interface VercelResponse extends ServerResponse {
   status?: (code: number) => VercelResponse;
@@ -18,15 +19,10 @@ function sendJson(res: VercelResponse, statusCode: number, data: unknown): void 
 }
 
 export default function handler(req: IncomingMessage, res: VercelResponse): void {
-  const payload = {
-    ok: true,
-    configured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0),
-  };
-
   if (req.method !== 'GET') {
     sendJson(res, 405, { error: 'Method not allowed' });
     return;
   }
 
-  sendJson(res, 200, payload);
+  sendJson(res, 200, getHealthStatus());
 }

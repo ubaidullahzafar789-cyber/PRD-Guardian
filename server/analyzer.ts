@@ -1,10 +1,12 @@
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   ISSUE_CATEGORIES,
   ISSUE_SEVERITIES,
   type AcceptanceCriterionSuggestion,
+  type AiProviderId,
+  type AiProviderMode,
   type AnalysisStatistics,
   type AnalyzeRequestBody,
+  type HealthStatusPayload,
   type IssueCategory,
   type IssueSeverity,
   type PrdAnalysisResult,
@@ -13,35 +15,83 @@ import {
   type RubricBreakdown,
   type RubricDimension,
 } from '../shared/types.ts';
+import { GeminiProvider } from './providers/geminiProvider.ts';
+import { GroqProvider } from './providers/groqProvider.ts';
+import { STANDARD_CHUNK_SCHEMA, STANDARD_RESPONSE_SCHEMA } from './providers/schema.ts';
+import {
+  AnalyzerHttpError,
+  isFallbackEligibleError,
+  type AiProviderAdapter,
+} from './providers/types.ts';
 
-const MODEL_NAME = 'gemini-4-hydrogen';
+export { AnalyzerHttpError } from './providers/types.ts';
+
 const SINGLE_PASS_CHAR_LIMIT = 100_000;
 const CHUNK_CHAR_SIZE = 72_000;
 const CHUNK_OVERLAP_CHARS = 2_500;
 
-export class AnalyzerHttpError extends Error {
-  status: number;
-  errorCode:
-    | 'MISSING_API_KEY'
-    | 'INVALID_INPUT'
-    | 'RATE_LIMIT'
-    | 'AUTH_ERROR'
-    | 'MODEL_ERROR'
-    | 'INVALID_AI_RESPONSE'
-    | 'INTERNAL_ERROR';
-  details?: string;
+export interface AnalyzerOptions {
+  providerMode?: AiProviderMode;
+  preferredProvider?: AiProviderId;
+  geminiProvider?: AiProviderAdapter;
+  groqProvider?: AiProviderAdapter;
+  timeoutMs?: number;
+}
 
-  constructor(
-    status: number,
-    errorCode: AnalyzerHttpError['errorCode'],
-    message: string,
-    details?: string,
-  ) {
-    super(message);
-    this.status = status;
-    this.errorCode = errorCode;
-    this.details = details;
+export function resolveProviderMode(override?: string): AiProviderMode {
+  const raw = (override ?? process.env.AI_PROVIDER ?? 'auto').trim().toLowerCase();
+  if (raw === 'gemini') return 'gemini';
+  if (raw === 'groq') return 'groq';
+  return 'auto';
+}
+
+export function resolvePreferredProvider(
+  override: AiProviderId | undefined,
+  gemini: AiProviderAdapter,
+  groq: AiProviderAdapter,
+): AiProviderId {
+  if (override === 'gemini' || override === 'groq') return override;
+  const envPref = (process.env.AI_PREFERRED_PROVIDER ?? '').trim().toLowerCase();
+  if (envPref === 'groq') return 'groq';
+  if (envPref === 'gemini') return 'gemini';
+  if (!gemini.isConfigured() && groq.isConfigured()) return 'groq';
+  return 'gemini';
+}
+
+export function getHealthStatus(options: AnalyzerOptions = {}): HealthStatusPayload {
+  const gemini = options.geminiProvider ?? new GeminiProvider();
+  const groq = options.groqProvider ?? new GroqProvider();
+  const providerMode = resolveProviderMode(options.providerMode);
+  const preferredProvider = resolvePreferredProvider(options.preferredProvider, gemini, groq);
+
+  const geminiConfigured = gemini.isConfigured();
+  const groqConfigured = groq.isConfigured();
+
+  let configured = false;
+  if (providerMode === 'gemini') {
+    configured = geminiConfigured;
+  } else if (providerMode === 'groq') {
+    configured = groqConfigured;
+  } else {
+    configured = geminiConfigured || groqConfigured;
   }
+
+  return {
+    ok: true,
+    configured,
+    providerMode,
+    preferredProvider,
+    providers: {
+      gemini: {
+        configured: geminiConfigured,
+        model: gemini.getModel(),
+      },
+      groq: {
+        configured: groqConfigured,
+        model: groq.getModel(),
+      },
+    },
+  };
 }
 
 const PRD_SYSTEM_INSTRUCTION = `You are PRD Guardian — a Principal Business Analyst, Senior Software Requirements Engineer, and Lead QA Analyst.
@@ -80,192 +130,6 @@ RUBRIC SCORING (0 to 20 per dimension, grounded strictly in evidence):
 - nonFunctionalAndSecurity (0-20): Coverage of authentication, authorization/roles, data privacy, performance, scalability, and reliability targets.
 - acceptanceCriteriaAndTestability (0-20): Presence of verifiable, testable acceptance criteria and measurable definitions of done.
 - consistencyAndEdgeCases (0-20): Internal consistency across sections, error handling, failure modes, and boundary/edge-case coverage.`;
-
-const RESPONSE_SCHEMA = {
-  type: Type.OBJECT,
-  properties: {
-    documentSummary: {
-      type: Type.STRING,
-      description: 'Concise, accurate 3-5 sentence summary of what the uploaded PRD specifies, its target users, and primary scope.',
-    },
-    overallAssessment: {
-      type: Type.STRING,
-      description: 'Balanced engineering readiness assessment highlighting strengths, primary systemic risks, and whether the PRD is ready for implementation.',
-    },
-    limitations: {
-      type: Type.STRING,
-      description: 'Any limitations encountered while reading the document (e.g., incomplete draft, missing appendices, formatting artifacts), or empty string if none.',
-    },
-    rubricScores: {
-      type: Type.OBJECT,
-      properties: {
-        clarityAndUnambiguity: {
-          type: Type.OBJECT,
-          properties: {
-            score: { type: Type.INTEGER },
-            rationale: { type: Type.STRING },
-          },
-          required: ['score', 'rationale'],
-        },
-        functionalCompleteness: {
-          type: Type.OBJECT,
-          properties: {
-            score: { type: Type.INTEGER },
-            rationale: { type: Type.STRING },
-          },
-          required: ['score', 'rationale'],
-        },
-        nonFunctionalAndSecurity: {
-          type: Type.OBJECT,
-          properties: {
-            score: { type: Type.INTEGER },
-            rationale: { type: Type.STRING },
-          },
-          required: ['score', 'rationale'],
-        },
-        acceptanceCriteriaAndTestability: {
-          type: Type.OBJECT,
-          properties: {
-            score: { type: Type.INTEGER },
-            rationale: { type: Type.STRING },
-          },
-          required: ['score', 'rationale'],
-        },
-        consistencyAndEdgeCases: {
-          type: Type.OBJECT,
-          properties: {
-            score: { type: Type.INTEGER },
-            rationale: { type: Type.STRING },
-          },
-          required: ['score', 'rationale'],
-        },
-      },
-      required: [
-        'clarityAndUnambiguity',
-        'functionalCompleteness',
-        'nonFunctionalAndSecurity',
-        'acceptanceCriteriaAndTestability',
-        'consistencyAndEdgeCases',
-      ],
-    },
-    findings: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          id: { type: Type.STRING, description: 'Sequential ID like ISSUE-001' },
-          title: { type: Type.STRING },
-          category: { type: Type.STRING, enum: [...ISSUE_CATEGORIES] },
-          severity: { type: Type.STRING, enum: [...ISSUE_SEVERITIES] },
-          section: { type: Type.STRING },
-          evidence: { type: Type.STRING },
-          explanation: { type: Type.STRING },
-          whyItMatters: { type: Type.STRING },
-          impact: { type: Type.STRING },
-          recommendation: { type: Type.STRING },
-          improvedRequirement: { type: Type.STRING },
-        },
-        required: [
-          'id',
-          'title',
-          'category',
-          'severity',
-          'section',
-          'evidence',
-          'explanation',
-          'whyItMatters',
-          'impact',
-          'recommendation',
-          'improvedRequirement',
-        ],
-      },
-    },
-    mostImportantProblems: {
-      type: Type.ARRAY,
-      items: { type: Type.STRING },
-      description: 'Top 3-5 highest-priority systemic issues in this PRD.',
-    },
-    recommendedNextSteps: {
-      type: Type.ARRAY,
-      items: { type: Type.STRING },
-      description: 'Ordered, practical next steps for the product and engineering team before sprint commitment.',
-    },
-    recommendations: {
-      type: Type.ARRAY,
-      items: { type: Type.STRING },
-      description: 'Actionable, specific improvements tailored to this PRD.',
-    },
-    missingInformationQuestions: {
-      type: Type.ARRAY,
-      items: { type: Type.STRING },
-      description: 'Concrete clarification questions the Product Owner or stakeholders should answer.',
-    },
-    requirementsToRewrite: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          section: { type: Type.STRING },
-          originalText: { type: Type.STRING },
-          rewrittenText: { type: Type.STRING },
-          reason: { type: Type.STRING },
-        },
-        required: ['section', 'originalText', 'rewrittenText', 'reason'],
-      },
-    },
-    suggestedAcceptanceCriteria: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          requirementRef: { type: Type.STRING },
-          criteria: { type: Type.ARRAY, items: { type: Type.STRING } },
-        },
-        required: ['requirementRef', 'criteria'],
-      },
-    },
-    recommendedAdditionalRequirements: {
-      type: Type.ARRAY,
-      items: { type: Type.STRING },
-      description: 'Specific functional, security, error-handling, or NFR requirements missing from the current PRD.',
-    },
-  },
-  required: [
-    'documentSummary',
-    'overallAssessment',
-    'limitations',
-    'rubricScores',
-    'findings',
-    'mostImportantProblems',
-    'recommendedNextSteps',
-    'recommendations',
-    'missingInformationQuestions',
-    'requirementsToRewrite',
-    'suggestedAcceptanceCriteria',
-    'recommendedAdditionalRequirements',
-  ],
-};
-
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
-    throw new AnalyzerHttpError(
-      503,
-      'MISSING_API_KEY',
-      'Gemini API key is not configured on the server.',
-      'Set the GEMINI_API_KEY environment variable in Secrets (AI Studio) or Environment Variables (Vercel) and redeploy/restart.',
-    );
-  }
-
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
 
 function extractDocumentOutline(text: string): string {
   const lines = text.split(/\r?\n/);
@@ -314,162 +178,6 @@ function splitIntoContextualChunks(text: string): string[] {
   }
 
   return chunks;
-}
-
-function tryParseJson(rawText: string): unknown {
-  const trimmed = rawText.trim();
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    // Strip markdown fences if present
-    const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
-    if (fenceMatch && fenceMatch[1]) {
-      try {
-        return JSON.parse(fenceMatch[1].trim());
-      } catch {
-        // continue to brace recovery
-      }
-    }
-    const firstBrace = trimmed.indexOf('{');
-    const lastBrace = trimmed.lastIndexOf('}');
-    if (firstBrace !== -1 && lastBrace > firstBrace) {
-      return JSON.parse(trimmed.slice(firstBrace, lastBrace + 1));
-    }
-    throw new Error('Response does not contain valid JSON.');
-  }
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function mapUpstreamError(err: unknown): AnalyzerHttpError {
-  if (err instanceof AnalyzerHttpError) return err;
-
-  const message = err instanceof Error ? err.message : String(err);
-  const statusMatch = (err as { status?: number })?.status;
-  const upper = message.toUpperCase();
-
-  if (upper.includes('API_KEY_INVALID') || upper.includes('PERMISSION_DENIED') || statusMatch === 401 || statusMatch === 403) {
-    return new AnalyzerHttpError(
-      403,
-      'AUTH_ERROR',
-      'The configured Gemini API key was rejected or lacks permission.',
-      'Check GEMINI_API_KEY in Settings > Secrets or your Vercel environment variables.',
-    );
-  }
-
-  if (upper.includes('RESOURCE_EXHAUSTED') || upper.includes('429') || statusMatch === 429) {
-    return new AnalyzerHttpError(
-      429,
-      'RATE_LIMIT',
-      'Gemini API rate limit or quota exceeded. Please wait briefly and try again.',
-      message,
-    );
-  }
-
-  if (upper.includes('NOT_FOUND') || statusMatch === 404) {
-    return new AnalyzerHttpError(
-      502,
-      'MODEL_ERROR',
-      'Configured Gemini model is unavailable or unsupported.',
-      message,
-    );
-  }
-
-  return new AnalyzerHttpError(
-    502,
-    'MODEL_ERROR',
-    'Failed to complete PRD analysis via Gemini API.',
-    message,
-  );
-}
-
-async function callGeminiWithRetry(
-  ai: GoogleGenAI,
-  contents: string,
-  schema: Record<string, unknown>,
-  systemInstruction: string,
-  onProgress?: (msg: string) => void,
-): Promise<Record<string, unknown>> {
-  const maxAttempts = 2;
-  let lastError: unknown;
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      onProgress?.(
-        attempt === 1
-          ? 'Sending PRD to Gemini requirements engine...'
-          : `Retrying structured audit (attempt ${attempt})...`,
-      );
-
-      const stream = await ai.models.generateContentStream({
-        model: MODEL_NAME,
-        contents,
-        config: {
-          systemInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: schema,
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.LOW,
-          },
-        },
-      });
-
-      let rawText = '';
-      let chunkIndex = 0;
-      let lastReportAt = Date.now();
-
-      for await (const chunk of stream) {
-        const piece = chunk.text ?? '';
-        if (piece) {
-          rawText += piece;
-          chunkIndex++;
-          const now = Date.now();
-          if (now - lastReportAt >= 1200 || chunkIndex === 1) {
-            lastReportAt = now;
-            const kb = (rawText.length / 1024).toFixed(1);
-            onProgress?.(`Analyzing requirements & generating structured findings (${kb} KB received)...`);
-          }
-        }
-      }
-
-      if (!rawText || !rawText.trim()) {
-        throw new AnalyzerHttpError(
-          502,
-          'INVALID_AI_RESPONSE',
-          'Gemini returned an empty response.',
-        );
-      }
-
-      const parsed = tryParseJson(rawText);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new AnalyzerHttpError(
-          502,
-          'INVALID_AI_RESPONSE',
-          'Gemini response was not a structured JSON object.',
-        );
-      }
-
-      return parsed as Record<string, unknown>;
-    } catch (err) {
-      lastError = err;
-      const msg = err instanceof Error ? err.message : String(err);
-      const status = (err as { status?: number })?.status;
-      const isRetryable =
-        err instanceof AnalyzerHttpError
-          ? err.errorCode === 'INVALID_AI_RESPONSE' || err.errorCode === 'RATE_LIMIT'
-          : status === 429 || status === 500 || status === 503 || /ECONNRESET|ETIMEDOUT|fetch failed|JSON/i.test(msg);
-
-      if (attempt < maxAttempts && isRetryable) {
-        await sleep(750 * attempt);
-        continue;
-      }
-      break;
-    }
-  }
-
-  throw mapUpstreamError(lastError);
 }
 
 function normalizeCategory(val: unknown): IssueCategory {
@@ -598,13 +306,11 @@ function buildTransparentRubric(
     acceptanceCriteriaAndTestability.score +
     consistencyAndEdgeCases.score;
 
-  // Transparent deterministic severity penalty normalized gently for very large documents
   const sizeNormalizationFactor = wordCount > 2500 ? Math.min(2.0, 1 + (wordCount - 2500) / 8000) : 1;
   const rawSeverityPoints = stats.critical * 9 + stats.high * 4.5 + stats.medium * 2 + stats.low * 0.5;
   const severityDeduction = Math.min(60, Math.round((rawSeverityPoints / sizeNormalizationFactor) * 10) / 10);
   const penaltyFloorScore = Math.max(0, 100 - severityDeduction);
 
-  // Blend 65% structural 5-dimension rubric sum + 35% verified severity-deduction score
   const finalScore = Math.max(0, Math.min(100, Math.round(rawRubricSum * 0.65 + penaltyFloorScore * 0.35)));
 
   const formulaExplanation =
@@ -659,35 +365,20 @@ function sanitizeAcceptanceCriteria(raw: unknown): AcceptanceCriterionSuggestion
   return list;
 }
 
-export async function analyzePrdDocument(
-  input: AnalyzeRequestBody,
+async function runAnalysisPipelineWithProvider(
+  provider: AiProviderAdapter,
+  params: {
+    cleanedText: string;
+    fileName: string;
+    fileType: string;
+    wordCount: number;
+    outline: string;
+    chunks: string[];
+    timeoutMs?: number;
+  },
   onProgress?: (msg: string) => void,
-): Promise<PrdAnalysisResult> {
-  if (!input || typeof input.documentText !== 'string') {
-    throw new AnalyzerHttpError(400, 'INVALID_INPUT', 'Document text is required.');
-  }
-
-  const cleanedText = input.documentText.replace(/\u0000/g, '').trim();
-  if (cleanedText.length < 40) {
-    throw new AnalyzerHttpError(
-      400,
-      'INVALID_INPUT',
-      'The uploaded document contains too little readable text to analyze (minimum 40 characters required).',
-    );
-  }
-
-  const fileName = asNonEmptyString(input.fileName, 'uploaded-prd.txt');
-  const fileType = asNonEmptyString(input.fileType, 'TXT');
-  const fileSizeBytes = typeof input.fileSizeBytes === 'number' && input.fileSizeBytes >= 0 ? input.fileSizeBytes : cleanedText.length;
-  const wordCount = cleanedText.split(/\s+/).filter(Boolean).length;
-  const charCount = cleanedText.length;
-
-  const ai = getGeminiClient();
-  onProgress?.(`Indexing document outline (${wordCount.toLocaleString()} words)...`);
-  const outline = extractDocumentOutline(cleanedText);
-  const chunks = splitIntoContextualChunks(cleanedText);
-
-  let rawResult: Record<string, unknown>;
+): Promise<{ rawResult: Record<string, unknown>; modelUsed: string }> {
+  const { cleanedText, fileName, fileType, wordCount, outline, chunks, timeoutMs } = params;
 
   if (chunks.length === 1) {
     const prompt = `Analyze the following Product Requirement Document (PRD) thoroughly.
@@ -706,24 +397,24 @@ ${chunks[0]}
 
 Return a complete, evidence-grounded JSON analysis following the schema. Only cite text that actually appears in the PRD above.`;
 
-    rawResult = await callGeminiWithRetry(ai, prompt, RESPONSE_SCHEMA, PRD_SYSTEM_INSTRUCTION, onProgress);
-  } else {
-    // Multi-chunk analysis for very large PRDs (> 100k chars)
-    const executiveContext = cleanedText.slice(0, 3500);
-    const chunkFindings: unknown[] = [];
+    const res = await provider.generateStructuredJson({
+      prompt,
+      systemInstruction: PRD_SYSTEM_INSTRUCTION,
+      jsonSchema: STANDARD_RESPONSE_SCHEMA,
+      schemaName: 'prd_guardian_analysis',
+      onProgress,
+      timeoutMs,
+    });
+    return { rawResult: res.data, modelUsed: res.model };
+  }
 
-    const chunkSchema = {
-      type: Type.OBJECT,
-      properties: {
-        sectionNotes: { type: Type.STRING },
-        findings: RESPONSE_SCHEMA.properties.findings,
-      },
-      required: ['sectionNotes', 'findings'],
-    };
+  // Multi-chunk analysis for very large PRDs (> 100k chars) — runs completely on one consistent provider
+  const executiveContext = cleanedText.slice(0, 3500);
+  const chunkFindings: unknown[] = [];
 
-    for (let idx = 0; idx < chunks.length; idx++) {
-      onProgress?.(`Analyzing large PRD segment ${idx + 1} of ${chunks.length}...`);
-      const chunkPrompt = `You are analyzing PART ${idx + 1} of ${chunks.length} of a large PRD ("${fileName}").
+  for (let idx = 0; idx < chunks.length; idx++) {
+    onProgress?.(`Analyzing large PRD segment ${idx + 1} of ${chunks.length}...`);
+    const chunkPrompt = `You are analyzing PART ${idx + 1} of ${chunks.length} of a large PRD ("${fileName}").
 
 FULL DOCUMENT OUTLINE (for cross-section context):
 ${outline}
@@ -740,14 +431,21 @@ ${chunks[idx]}
 
 Identify genuine ambiguities, missing requirements, security/NFR gaps, unclear workflows, or inconsistencies present in this chunk without duplicating global boilerplate.`;
 
-      const chunkRes = await callGeminiWithRetry(ai, chunkPrompt, chunkSchema, PRD_SYSTEM_INSTRUCTION, onProgress);
-      if (Array.isArray(chunkRes.findings)) {
-        chunkFindings.push(...chunkRes.findings);
-      }
+    const chunkRes = await provider.generateStructuredJson({
+      prompt: chunkPrompt,
+      systemInstruction: PRD_SYSTEM_INSTRUCTION,
+      jsonSchema: STANDARD_CHUNK_SCHEMA,
+      schemaName: 'prd_guardian_chunk_analysis',
+      onProgress,
+      timeoutMs,
+    });
+    if (Array.isArray(chunkRes.data.findings)) {
+      chunkFindings.push(...chunkRes.data.findings);
     }
+  }
 
-    onProgress?.('Synthesizing cross-section findings and deduplicating...');
-    const synthesisPrompt = `Synthesize a unified, deduplicated final PRD audit for "${fileName}" (${wordCount} words across ${chunks.length} analyzed segments).
+  onProgress?.('Synthesizing cross-section findings and deduplicating...');
+  const synthesisPrompt = `Synthesize a unified, deduplicated final PRD audit for "${fileName}" (${wordCount} words across ${chunks.length} analyzed segments).
 
 FULL DOCUMENT OUTLINE:
 ${outline}
@@ -771,7 +469,135 @@ Instructions:
 - Score the 5 rubric dimensions fairly across the entire document.
 - Produce complete executive summary, assessment, recommendations, missing information questions, rewrite suggestions, and suggested acceptance criteria.`;
 
-    rawResult = await callGeminiWithRetry(ai, synthesisPrompt, RESPONSE_SCHEMA, PRD_SYSTEM_INSTRUCTION, onProgress);
+  const finalRes = await provider.generateStructuredJson({
+    prompt: synthesisPrompt,
+    systemInstruction: PRD_SYSTEM_INSTRUCTION,
+    jsonSchema: STANDARD_RESPONSE_SCHEMA,
+    schemaName: 'prd_guardian_analysis',
+    onProgress,
+    timeoutMs,
+  });
+
+  return { rawResult: finalRes.data, modelUsed: finalRes.model };
+}
+
+export async function analyzePrdDocument(
+  input: AnalyzeRequestBody,
+  onProgress?: (msg: string) => void,
+  options: AnalyzerOptions = {},
+): Promise<PrdAnalysisResult> {
+  if (!input || typeof input.documentText !== 'string') {
+    throw new AnalyzerHttpError(400, 'INVALID_INPUT', 'Document text is required.');
+  }
+
+  const cleanedText = input.documentText.replace(/\u0000/g, '').trim();
+  if (cleanedText.length < 40) {
+    throw new AnalyzerHttpError(
+      400,
+      'INVALID_INPUT',
+      'The uploaded document contains too little readable text to analyze (minimum 40 characters required).',
+    );
+  }
+
+  const fileName = asNonEmptyString(input.fileName, 'uploaded-prd.txt');
+  const fileType = asNonEmptyString(input.fileType, 'TXT');
+  const fileSizeBytes =
+    typeof input.fileSizeBytes === 'number' && input.fileSizeBytes >= 0 ? input.fileSizeBytes : cleanedText.length;
+  const wordCount = cleanedText.split(/\s+/).filter(Boolean).length;
+  const charCount = cleanedText.length;
+
+  const gemini = options.geminiProvider ?? new GeminiProvider();
+  const groq = options.groqProvider ?? new GroqProvider();
+  const providerMode = resolveProviderMode(options.providerMode);
+  const preferredProvider = resolvePreferredProvider(options.preferredProvider, gemini, groq);
+
+  onProgress?.(`Indexing document outline (${wordCount.toLocaleString()} words)...`);
+  const outline = extractDocumentOutline(cleanedText);
+  const chunks = splitIntoContextualChunks(cleanedText);
+  const pipelineParams = {
+    cleanedText,
+    fileName,
+    fileType,
+    wordCount,
+    outline,
+    chunks,
+    timeoutMs: options.timeoutMs,
+  };
+
+  let rawResult: Record<string, unknown>;
+  let modelUsed: string;
+  let providerUsed: AiProviderId;
+  let fallbackTriggered = false;
+  let fallbackReason: string | undefined;
+
+  if (providerMode === 'gemini') {
+    const out = await runAnalysisPipelineWithProvider(gemini, pipelineParams, onProgress);
+    rawResult = out.rawResult;
+    modelUsed = out.modelUsed;
+    providerUsed = 'gemini';
+  } else if (providerMode === 'groq') {
+    const out = await runAnalysisPipelineWithProvider(groq, pipelineParams, onProgress);
+    rawResult = out.rawResult;
+    modelUsed = out.modelUsed;
+    providerUsed = 'groq';
+  } else {
+    const primary = preferredProvider === 'groq' ? groq : gemini;
+    const secondary = preferredProvider === 'groq' ? gemini : groq;
+
+    if (!primary.isConfigured() && !secondary.isConfigured()) {
+      throw new AnalyzerHttpError(
+        503,
+        'MISSING_API_KEY',
+        'No AI provider API key is configured on the server.',
+        'Set GEMINI_API_KEY and/or GROQ_API_KEY in .env or Vercel Environment Variables and restart/redeploy.',
+      );
+    }
+
+    if (!primary.isConfigured() && secondary.isConfigured()) {
+      const out = await runAnalysisPipelineWithProvider(secondary, pipelineParams, onProgress);
+      rawResult = out.rawResult;
+      modelUsed = out.modelUsed;
+      providerUsed = secondary.id;
+    } else {
+      try {
+        const out = await runAnalysisPipelineWithProvider(primary, pipelineParams, onProgress);
+        rawResult = out.rawResult;
+        modelUsed = out.modelUsed;
+        providerUsed = primary.id;
+      } catch (primaryErr) {
+        if (!secondary.isConfigured() || !isFallbackEligibleError(primaryErr)) {
+          throw primaryErr;
+        }
+
+        const reasonMsg =
+          primaryErr instanceof Error ? primaryErr.message : 'Primary AI provider failed temporarily.';
+        onProgress?.(`Primary provider encountered a temporary/quota issue. Switching safely to backup provider...`);
+
+        try {
+          const out = await runAnalysisPipelineWithProvider(secondary, pipelineParams, onProgress);
+          rawResult = out.rawResult;
+          modelUsed = out.modelUsed;
+          providerUsed = secondary.id;
+          fallbackTriggered = true;
+          fallbackReason = reasonMsg;
+        } catch (secondaryErr) {
+          const secondaryMsg =
+            secondaryErr instanceof Error ? secondaryErr.message : 'Backup provider also failed.';
+          const status =
+            primaryErr instanceof AnalyzerHttpError && primaryErr.errorCode === 'RATE_LIMIT' ? 429 : 503;
+          const errorCode =
+            primaryErr instanceof AnalyzerHttpError && primaryErr.errorCode === 'RATE_LIMIT'
+              ? 'RATE_LIMIT'
+              : 'TEMPORARY_UNAVAILABLE';
+          throw new AnalyzerHttpError(
+            status,
+            errorCode,
+            'Both configured AI providers are currently unavailable.',
+            `${primary.id}: ${reasonMsg} | ${secondary.id}: ${secondaryMsg}`,
+          );
+        }
+      }
+    }
   }
 
   onProgress?.('Validating schema and computing transparent rubric score...');
@@ -810,7 +636,11 @@ Instructions:
       charCount,
       chunkCount: chunks.length,
       analyzedAt: new Date().toISOString(),
-      modelUsed: MODEL_NAME,
+      modelUsed,
+      providerUsed,
+      providerMode,
+      fallbackTriggered: fallbackTriggered || undefined,
+      fallbackReason,
       limitations: limitations || undefined,
     },
   };

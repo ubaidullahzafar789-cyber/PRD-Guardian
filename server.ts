@@ -3,7 +3,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AnalyzerHttpError, analyzePrdDocument } from './server/analyzer.ts';
+import { AnalyzerHttpError, analyzePrdDocument, getHealthStatus } from './server/analyzer.ts';
 import type { AnalyzeRequestBody, ApiErrorPayload } from './shared/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -18,10 +18,7 @@ async function createServer() {
   app.use(express.json({ limit: '10mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({
-      ok: true,
-      configured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0),
-    });
+    res.json(getHealthStatus());
   });
 
   app.post('/api/analyze', async (req: Request, res: Response) => {

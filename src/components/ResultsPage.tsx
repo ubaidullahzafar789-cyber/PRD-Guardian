@@ -187,6 +187,17 @@ export function ResultsPage({ result, onNavigateAnalyze, onNavigateReports }: Re
             <span aria-hidden="true">·</span>
             <span>{result.analysisMeta.wordCount.toLocaleString()} words</span>
             <span aria-hidden="true">·</span>
+            <span>
+              {result.analysisMeta.providerUsed ? `${result.analysisMeta.providerUsed.toUpperCase()} · ` : ''}
+              {result.analysisMeta.modelUsed}
+            </span>
+            {result.analysisMeta.fallbackTriggered && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-amber-600 dark:text-amber-400 font-medium">Auto fallback used</span>
+              </>
+            )}
+            <span aria-hidden="true">·</span>
             <span>Analyzed {new Date(result.analysisMeta.analyzedAt).toLocaleString()}</span>
           </div>
         </div>

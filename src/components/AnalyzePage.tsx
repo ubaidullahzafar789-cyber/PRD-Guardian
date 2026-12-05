@@ -12,7 +12,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react';
-import type { ApiErrorPayload, PrdAnalysisResult } from '../../shared/types.ts';
+import type { ApiErrorPayload, HealthStatusPayload, PrdAnalysisResult } from '../../shared/types.ts';
 import {
   DocumentExtractionError,
   extractDocumentFromFile,
@@ -50,14 +50,18 @@ export function AnalyzePage({ onAnalysisComplete }: AnalyzePageProps) {
   const [showPreview, setShowPreview] = useState(false);
   const [errorBanner, setErrorBanner] = useState<{ title: string; message: string } | null>(null);
   const [apiConfigured, setApiConfigured] = useState<boolean | null>(null);
+  const [healthStatus, setHealthStatus] = useState<HealthStatusPayload | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     fetch('/api/health')
       .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
+      .then((data: HealthStatusPayload | null) => {
         if (!cancelled && data && typeof data.configured === 'boolean') {
           setApiConfigured(data.configured);
+          if (data.providers) {
+            setHealthStatus(data);
+          }
         }
       })
       .catch(() => {
@@ -337,8 +341,34 @@ export function AnalyzePage({ onAnalysisComplete }: AnalyzePageProps) {
         </h1>
         <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
           Upload a real PRD in PDF, DOCX, or TXT format. Text is extracted locally in your browser and audited on
-          the server by Gemini.
+          the server by the configured AI engine.
         </p>
+        {healthStatus && (
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+            <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] px-2.5 py-1 font-medium text-slate-700 dark:text-slate-200">
+              Mode: {healthStatus.providerMode.toUpperCase()}
+              {healthStatus.providerMode === 'auto' ? ` (Primary: ${healthStatus.preferredProvider})` : ''}
+            </span>
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 ${
+                healthStatus.providers.gemini.configured
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              Gemini: {healthStatus.providers.gemini.configured ? healthStatus.providers.gemini.model : 'Not configured'}
+            </span>
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 ${
+                healthStatus.providers.groq.configured
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              Groq: {healthStatus.providers.groq.configured ? healthStatus.providers.groq.model : 'Not configured'}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Missing API Key Setup Notice */}
@@ -349,11 +379,12 @@ export function AnalyzePage({ onAnalysisComplete }: AnalyzePageProps) {
         >
           <AlertTriangle className="h-5 w-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
           <div className="text-xs sm:text-sm text-amber-900 dark:text-amber-200 space-y-1">
-            <p className="font-semibold">GEMINI_API_KEY is not configured on the server</p>
+            <p className="font-semibold">Required AI provider API key is not configured on the server</p>
             <p className="text-amber-800 dark:text-amber-300/90 leading-relaxed">
-              PRD Guardian requires a server-side <code className="font-mono">GEMINI_API_KEY</code> environment
-              variable to run real document audits. Configure it in AI Studio Secrets or Vercel Project Environment
-              Variables, then retry.
+              PRD Guardian requires a server-side <code className="font-mono">GEMINI_API_KEY</code> and/or{' '}
+              <code className="font-mono">GROQ_API_KEY</code> matching your{' '}
+              <code className="font-mono">AI_PROVIDER</code> mode. Configure them in <code className="font-mono">.env</code>{' '}
+              or Vercel Project Environment Variables, then retry.
             </p>
           </div>
         </div>
@@ -522,7 +553,7 @@ export function AnalyzePage({ onAnalysisComplete }: AnalyzePageProps) {
                 <Loader2 className="h-5 w-5 animate-spin shrink-0" aria-hidden="true" />
                 <div>
                   <p className="font-medium text-slate-900 dark:text-slate-100 tabular-nums">
-                    Analyzing PRD with Gemini ({elapsedSeconds}s)
+                    Analyzing PRD with AI Engine ({elapsedSeconds}s)
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{progressNote}</p>
                 </div>
